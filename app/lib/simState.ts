@@ -16,6 +16,10 @@ export interface SimState {
   gpsLost: boolean;
   batteryLow: boolean;
   batteryLevel: number;
+  /** Отказ датчика уровня (аппаратная часть), не путать с уровнем молока по литрам */
+  levelSensorBroken: boolean;
+  /** Отказ датчика температуры */
+  temperatureSensorBroken: boolean;
   alertLevel: AlertLevel;
   alertMessage: string;
 }
@@ -36,6 +40,22 @@ export const DEFAULT_STATE: SimState = {
   gpsLost: false,
   batteryLow: false,
   batteryLevel: 87,
+  levelSensorBroken: false,
+  temperatureSensorBroken: false,
   alertLevel: "ok",
   alertMessage: "",
 };
+
+/** Есть ли нарушение по блоку «охранные датчики» (пломбы, слив, отказы датчиков, удар, GPS, АКБ). */
+export function isSecuritySensorsViolated(sim: SimState): boolean {
+  return (
+    sim.seal1Broken ||
+    sim.seal2Broken ||
+    sim.milkLeakDetected ||
+    sim.levelSensorBroken ||
+    sim.temperatureSensorBroken ||
+    sim.shockDetected ||
+    sim.gpsLost ||
+    sim.batteryLow
+  );
+}
