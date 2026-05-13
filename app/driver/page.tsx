@@ -21,7 +21,7 @@ const tempHistory = [
   { time: "11:00", temp: 5.2 },
   { time: "12:00", temp: 5.7 },
   { time: "13:00", temp: 6.1 },
-  { time: "14:00", temp: 6.4 },
+  { time: "14:00", temp: 3.1 },
 ];
 
 const forecasts = [
@@ -33,13 +33,76 @@ const forecasts = [
   { time: "20:00", weather: "Дождь", outside: 16, riskTemp: 6.9 },
 ];
 
+// ─── Модалка (обёртка) ────────────────────────────────────────────────────────
+function Modal({ onClose, children }: { onClose: () => void; children: React.ReactNode }) {
+  useEffect(() => {
+    function handleKey(e: KeyboardEvent) { if (e.key === "Escape") onClose(); }
+    document.addEventListener("keydown", handleKey);
+    return () => document.removeEventListener("keydown", handleKey);
+  }, [onClose]);
+
+  return (
+    <div
+      onClick={onClose}
+      style={{
+        position: "fixed", inset: 0, zIndex: 1000,
+        background: "rgba(0,0,0,0.5)",
+        display: "flex", alignItems: "center", justifyContent: "center",
+        padding: "16px",
+      }}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          background: "#ffffff",
+          borderRadius: "12px",
+          boxShadow: "0 20px 60px rgba(0,0,0,0.25)",
+          width: "100%",
+          maxWidth: "520px",
+          maxHeight: "85vh",
+          overflow: "hidden",
+          display: "flex",
+          flexDirection: "column",
+        }}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function ModalHeader({ title, onClose }: { title: string; onClose: () => void }) {
+  return (
+    <div style={{
+      padding: "16px 20px",
+      borderBottom: "1px solid #e0e0e0",
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between",
+      flexShrink: 0,
+    }}>
+      <p style={{ fontWeight: 700, fontSize: "14px", color: "#111111", margin: 0 }}>{title}</p>
+      <button
+        onClick={onClose}
+        style={{ background: "none", border: "none", cursor: "pointer", color: "#999999", fontSize: "18px", lineHeight: 1, padding: "2px 6px" }}
+      >
+        ×
+      </button>
+    </div>
+  );
+}
+
 export default function DriverPage() {
   const [input, setInput] = useState("");
   const { messages, sendMessage, clearChat } = useChat();
-  const { state: sim } = useSimState();
+  const { state: sim, update, currentTime } = useSimState();
   const bottomRef = useRef<HTMLDivElement>(null);
 
-  // В графике меняется только последняя точка, дизайн остаётся тем же.
+  // Состояния модалок
+  const [sealModalOpen, setSealModalOpen] = useState(false);
+  const [tempModalOpen, setTempModalOpen] = useState(false);
+  const [unsealConfirmOpen, setUnsealConfirmOpen] = useState(false);
+
   const chartData = [...tempHistory.slice(0, -1), { time: "14:00", temp: sim.temperatureNow }];
   const maxTemp = Math.max(...chartData.map((item) => item.temp));
   const H = 88;
@@ -58,14 +121,51 @@ export default function DriverPage() {
     setInput("");
   }
 
+  // Запрос распломбировки
+  function handleUnsealRequest() {
+    const now = new Date().toISOString();
+    update({
+      unsealRequest: { requestedAt: now, requestedBy: "driver", status: "pending" },
+    });
+    void fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ from: "driver", text: "🔓 Водитель запросил распломбировку" }),
+    });
+    setUnsealConfirmOpen(false);
+  }
+
+  // CSV-экспорт температуры (Блок C.2)
+  function downloadTempCsv() {
+    const rows = ["Время,Температура °C,Статус", ...chartData.map((item) =>
+      `${item.time},${item.temp.toFixed(1)},${item.temp >= 7.0 ? "⚠ Выше нормы" : "Норма"}`
+    )];
+    const blob = new Blob([rows.join("\n")], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = "NeMilk_RT-2047_temp.csv"; a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  // Метка состояния пломбы #1
+  function seal1Label(): { value: string; color: string; pulse: boolean } {
+    if (sim.seal1Broken && sim.seal1OpenedByDispatcher) {
+      return { value: `ОТКРЫТА ДИСПЕТЧЕРОМ в ${sim.unsealApprovedAt ?? "—"}`, color: "#16a34a", pulse: false };
+    }
+    if (sim.seal1Broken) {
+      return { value: "ВСКРЫТА", color: "#dc2626", pulse: true };
+    }
+    return { value: "Цела", color: "#111111", pulse: false };
+  }
+
+  const s1 = seal1Label();
+
   return (
     <div className="min-h-screen flex flex-col" style={{ background: "#f0f0f0" }}>
 
       {/* ── HEADER ── */}
       <header style={{ background: "#111111" }}>
         <div className="px-4 sm:px-6 py-3 flex items-center justify-between max-w-7xl mx-auto">
-
-          {/* Left: logo + name */}
           <div className="flex items-center gap-3">
             <Link href="/"><BonumLogo small /></Link>
             <div className="hidden sm:block w-px h-7" style={{ background: "rgba(255,255,255,0.15)" }} />
@@ -74,8 +174,6 @@ export default function DriverPage() {
               <p className="text-xs" style={{ color: "rgba(255,255,255,0.4)" }}>Водитель · Рейс #RT-2047</p>
             </div>
           </div>
-
-          {/* Right: status + exit */}
           <div className="flex items-center gap-2">
             <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded" style={{ background: "rgba(255,255,255,0.1)" }}>
               <span className="w-1.5 h-1.5 rounded-full pulse-slow" style={{ background: badgeDotColor }} />
@@ -86,8 +184,6 @@ export default function DriverPage() {
             </Link>
           </div>
         </div>
-
-        {/* Route strip — horizontal scroll on mobile */}
         <div style={{ background: "#1c1c1c", borderTop: "1px solid rgba(255,255,255,0.06)" }}>
           <div className="px-4 sm:px-6 py-2 max-w-7xl mx-auto overflow-x-auto">
             <div className="flex gap-4 text-xs whitespace-nowrap" style={{ color: "rgba(255,255,255,0.45)" }}>
@@ -100,6 +196,24 @@ export default function DriverPage() {
         </div>
       </header>
 
+      {/* ── БАННЕР РАСПЛОМБИРОВКИ ── */}
+      {sim.unsealRequest !== null && (
+        <div style={{
+          background:
+            sim.unsealRequest.status === "approved" ? "#16a34a" :
+            sim.unsealRequest.status === "rejected" ? "#555555" : "#d97706",
+          padding: "10px 24px",
+        }}>
+          <div className="max-w-7xl mx-auto">
+            <p className="text-sm font-semibold text-white">
+              {sim.unsealRequest.status === "approved" && "✅ Распломбировка разрешена диспетчером"}
+              {sim.unsealRequest.status === "rejected" && "Запрос отклонён, попробуйте позже"}
+              {sim.unsealRequest.status === "pending" && "⏳ Запрос на распломбировку отправлен диспетчеру..."}
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* ── CONTENT ── */}
       <main className="flex-1 max-w-7xl mx-auto w-full px-3 sm:px-6 py-4 grid gap-3 sm:gap-4 grid-cols-1 md:grid-cols-2 xl:grid-cols-3 content-start">
 
@@ -107,7 +221,16 @@ export default function DriverPage() {
         <div className="card">
           <div className="flex items-center justify-between mb-3">
             <p className="font-bold text-sm" style={{ color: "#111111" }}>Охранные датчики</p>
-            <span className="badge-ok">Норма</span>
+            <div className="flex items-center gap-2">
+              <span className="badge-ok">Норма</span>
+              <button
+                onClick={() => setSealModalOpen(true)}
+                className="text-xs px-2 py-1 rounded font-medium"
+                style={{ background: "#f5f5f5", border: "1px solid #e0e0e0", color: "#777777", cursor: "pointer" }}
+              >
+                Подробнее →
+              </button>
+            </div>
           </div>
 
           <div className="flex flex-col gap-2 mb-3">
@@ -118,13 +241,15 @@ export default function DriverPage() {
                 note: sim.milkLeakDetected ? "Слив зафиксирован!" : "Слив не зафиксирован",
                 valueColor: "#111111",
                 noteColor: sim.milkLeakDetected ? "#dc2626" : "#999999",
+                pulse: false,
               },
               {
                 label: "Пломба люк #1",
-                value: sim.seal1Broken ? "ВСКРЫТА" : "Цела",
+                value: s1.value,
                 note: sim.seal1Broken ? `вскрыта в ${sim.seal1BreakTime} · км ${sim.seal1BreakKm}` : "0x4A2F · км 0 · 08:00",
-                valueColor: sim.seal1Broken ? "#dc2626" : "#111111",
-                noteColor: sim.seal1Broken ? "#dc2626" : "#999999",
+                valueColor: s1.color,
+                noteColor: sim.seal1Broken && !sim.seal1OpenedByDispatcher ? "#dc2626" : "#999999",
+                pulse: s1.pulse,
               },
               {
                 label: "Пломба люк #2",
@@ -132,6 +257,7 @@ export default function DriverPage() {
                 note: sim.seal2Broken ? `вскрыта в ${sim.seal2BreakTime} · км ${sim.seal2BreakKm}` : "0x8B3C · км 0 · 08:00",
                 valueColor: sim.seal2Broken ? "#dc2626" : "#111111",
                 noteColor: sim.seal2Broken ? "#dc2626" : "#999999",
+                pulse: sim.seal2Broken,
               },
               {
                 label: "Датчик уровня",
@@ -139,6 +265,7 @@ export default function DriverPage() {
                 note: "проверка 14:00",
                 valueColor: "#111111",
                 noteColor: "#999999",
+                pulse: false,
               },
               {
                 label: "Датчик темп-ры",
@@ -146,6 +273,7 @@ export default function DriverPage() {
                 note: "проверка 14:00",
                 valueColor: "#111111",
                 noteColor: "#999999",
+                pulse: false,
               },
               {
                 label: "Удар / авария",
@@ -153,6 +281,7 @@ export default function DriverPage() {
                 note: "порог: 3 g",
                 valueColor: sim.shockDetected ? "#dc2626" : "#111111",
                 noteColor: "#999999",
+                pulse: false,
               },
             ].map((sensor) => (
               <div key={sensor.label} className="rounded-lg px-3 py-2.5 flex items-center justify-between"
@@ -161,10 +290,26 @@ export default function DriverPage() {
                   <p className="text-xs font-semibold truncate" style={{ color: "#111111" }}>{sensor.label}</p>
                   <p className="text-xs mt-0.5 truncate" style={{ color: sensor.noteColor }}>{sensor.note}</p>
                 </div>
-                <span className="text-sm font-bold ml-2 shrink-0" style={{ color: sensor.valueColor }}>{sensor.value}</span>
+                <span
+                  className={`text-sm font-bold ml-2 shrink-0 rounded ${sensor.pulse ? "gentle-pulse" : ""}`}
+                  style={{ color: sensor.valueColor, padding: sensor.pulse ? "2px 4px" : undefined }}
+                >
+                  {sensor.value}
+                </span>
               </div>
             ))}
           </div>
+
+          {/* Кнопка запроса распломбировки (только если пломба цела и нет активного запроса) */}
+          {!sim.seal1Broken && sim.unsealRequest === null && (
+            <button
+              onClick={() => setUnsealConfirmOpen(true)}
+              className="w-full text-xs font-semibold rounded-lg px-3 py-2.5 mb-3 text-left"
+              style={{ background: "#f5f5f5", border: "1px solid #e0e0e0", color: "#555555", cursor: "pointer" }}
+            >
+              🔓 Запросить распломбировку
+            </button>
+          )}
 
           <div className="rounded-lg px-3 py-2.5 flex items-center gap-2" style={{ background: statusBg }}>
             <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="3"><polyline points="20 6 9 17 4 12"/></svg>
@@ -174,7 +319,16 @@ export default function DriverPage() {
 
         {/* Temperature */}
         <div className="card">
-          <p className="font-bold text-sm mb-3" style={{ color: "#111111" }}>Температура молока</p>
+          <div className="flex items-center justify-between mb-3">
+            <p className="font-bold text-sm" style={{ color: "#111111" }}>Температура молока</p>
+            <button
+              onClick={() => setTempModalOpen(true)}
+              className="text-xs px-2 py-1 rounded font-medium"
+              style={{ background: "#f5f5f5", border: "1px solid #e0e0e0", color: "#777777", cursor: "pointer" }}
+            >
+              Подробнее →
+            </button>
+          </div>
 
           <div className="grid grid-cols-3 gap-2 mb-3">
             {[
@@ -185,7 +339,12 @@ export default function DriverPage() {
               <div key={item.label} className="rounded-lg p-2 sm:p-3 text-center"
                 style={{ background: item.dark ? "#111111" : "#f5f5f5", border: "1px solid " + (item.dark ? "#111111" : "#e0e0e0") }}>
                 <p className="text-xs mb-1 leading-tight" style={{ color: item.dark ? "rgba(255,255,255,0.5)" : "#999999", fontSize: "10px" }}>{item.label}</p>
-                <p className="font-black" style={{ fontSize: "clamp(14px,4vw,20px)", color: item.color }}>{item.value}</p>
+                <p
+                  className="font-black"
+                  style={{ fontSize: "clamp(14px,4vw,20px)", color: item.color, transition: "color 0.3s ease" }}
+                >
+                  {item.value}
+                </p>
               </div>
             ))}
           </div>
@@ -237,7 +396,6 @@ export default function DriverPage() {
             </div>
           </div>
 
-          {/* Scrollable table on mobile */}
           <div className="overflow-x-auto -mx-1 rounded-lg">
             <table className="data-table w-full" style={{ minWidth: "280px" }}>
               <thead>
@@ -332,6 +490,165 @@ export default function DriverPage() {
           <span className="text-xs" style={{ color: "rgba(255,255,255,0.3)" }}>© 2026 BONUM</span>
         </div>
       </footer>
+
+      {/* ── МОДАЛКА: подтверждение запроса распломбировки ── */}
+      {unsealConfirmOpen && (
+        <Modal onClose={() => setUnsealConfirmOpen(false)}>
+          <ModalHeader title="Запрос распломбировки" onClose={() => setUnsealConfirmOpen(false)} />
+          <div style={{ padding: "20px" }}>
+            <p className="text-sm mb-1" style={{ color: "#111111" }}>Подтвердите запрос распломбировки</p>
+            <p className="text-xs mb-5" style={{ color: "#777777" }}>Заявка будет отправлена диспетчеру. Открытие пломбы возможно только с его разрешения.</p>
+            <div className="flex gap-2">
+              <button
+                onClick={handleUnsealRequest}
+                className="flex-1 py-2.5 rounded-lg font-bold text-sm text-white"
+                style={{ background: "#111111" }}
+              >
+                Отправить заявку
+              </button>
+              <button
+                onClick={() => setUnsealConfirmOpen(false)}
+                className="flex-1 py-2.5 rounded-lg font-bold text-sm"
+                style={{ background: "#f5f5f5", border: "1px solid #e0e0e0", color: "#555555" }}
+              >
+                Отмена
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* ── МОДАЛКА C.1: журнал пломб ── */}
+      {sealModalOpen && (
+        <Modal onClose={() => setSealModalOpen(false)}>
+          <ModalHeader title="Журнал пломб · Рейс #RT-2047" onClose={() => setSealModalOpen(false)} />
+          <div style={{ padding: "16px 20px", overflowY: "auto" }}>
+            {[
+              { time: "08:00", text: "Пломба #1 установлена (код 0x4A2F)", color: "#111111" },
+              { time: "08:00", text: "Пломба #2 установлена (код 0x8B3C)", color: "#111111" },
+              ...(sim.seal1Broken && !sim.seal1OpenedByDispatcher ? [
+                { time: sim.seal1BreakTime ?? "—", text: `Пломба #1 ВСКРЫТА · км ${sim.seal1BreakKm}`, color: "#dc2626" },
+              ] : []),
+              ...(sim.seal1OpenedByDispatcher ? [
+                { time: sim.unsealApprovedAt ?? "—", text: "Диспетчер разрешил распломбировку люка #1", color: "#16a34a" },
+                { time: sim.seal1BreakTime ?? "—", text: `Пломба #1 снята диспетчером · км ${sim.seal1BreakKm}`, color: "#16a34a" },
+              ] : []),
+              ...(sim.seal2Broken ? [
+                { time: sim.seal2BreakTime ?? "—", text: `Пломба #2 ВСКРЫТА · км ${sim.seal2BreakKm}`, color: "#dc2626" },
+              ] : []),
+              ...(sim.unsealRequest !== null ? [
+                { time: currentTime(), text: `Запрос распломбировки от водителя (${sim.unsealRequest.status})`, color: "#d97706" },
+              ] : []),
+            ].map((entry, i) => (
+              <div key={i} className="flex gap-3 mb-3">
+                <span className="text-xs font-mono shrink-0 mt-0.5" style={{ color: "#999999", minWidth: "40px" }}>{entry.time}</span>
+                <span className="text-sm" style={{ color: entry.color }}>{entry.text}</span>
+              </div>
+            ))}
+          </div>
+        </Modal>
+      )}
+
+      {/* ── МОДАЛКА C.2: журнал температуры ── */}
+      {tempModalOpen && (
+        <Modal onClose={() => setTempModalOpen(false)}>
+          <ModalHeader title="Журнал температуры · Рейс #RT-2047" onClose={() => setTempModalOpen(false)} />
+          <div style={{ padding: "16px 20px", overflowY: "auto" }}>
+            {/* Статистика */}
+            {(() => {
+              const temps = chartData.map((d) => d.temp);
+              const tMin = Math.min(...temps);
+              const tMax = Math.max(...temps);
+              const tAvg = temps.reduce((a, b) => a + b, 0) / temps.length;
+              const violations = chartData.filter((d) => d.temp >= 7.0);
+              return (
+                <div className="grid grid-cols-3 gap-2 mb-4">
+                  {[
+                    { label: "Минимум", value: `${tMin.toFixed(1)}°C`, color: "#111111" },
+                    { label: "Среднее", value: `${tAvg.toFixed(1)}°C`, color: "#111111" },
+                    { label: "Максимум", value: `${tMax.toFixed(1)}°C`, color: tMax >= 7.0 ? "#dc2626" : "#111111" },
+                  ].map((stat) => (
+                    <div key={stat.label} className="rounded-lg p-3 text-center" style={{ background: "#f5f5f5" }}>
+                      <p className="text-xs mb-1" style={{ color: "#999999", fontSize: "10px" }}>{stat.label}</p>
+                      <p className="font-black text-base" style={{ color: stat.color }}>{stat.value}</p>
+                    </div>
+                  ))}
+                  {violations.length > 0 && (
+                    <div className="col-span-3 rounded-lg px-3 py-2 flex items-center gap-2" style={{ background: "#fef2f2", border: "1px solid #fecaca" }}>
+                      <span className="text-xs" style={{ color: "#dc2626" }}>
+                        ⚠ Выход за норму (7.0°C): {violations.map((v) => `${v.time} → ${v.temp.toFixed(1)}°C`).join(", ")}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
+            {/* Большой график */}
+            <div className="rounded-lg p-3 mb-4" style={{ background: "#f5f5f5" }}>
+              <p className="text-xs font-bold mb-2" style={{ color: "#999999", letterSpacing: "1px", fontSize: "10px" }}>ДИНАМИКА ЗА РЕЙС</p>
+              {(() => {
+                const W = chartData.length * 60;
+                const GH = 120;
+                const norm = 7.0;
+                const allTemps = [...chartData.map((d) => d.temp), norm];
+                const yMax = Math.max(...allTemps) + 1;
+                const toX = (i: number) => i * 60 + 30;
+                const toY = (t: number) => GH - ((t / yMax) * (GH - 16) + 8);
+                const normY = toY(norm);
+                return (
+                  <svg width="100%" height={GH} viewBox={`0 0 ${W} ${GH}`} preserveAspectRatio="none">
+                    <defs>
+                      <linearGradient id="tgd2" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="#111111" stopOpacity="0.1"/>
+                        <stop offset="100%" stopColor="#111111" stopOpacity="0.01"/>
+                      </linearGradient>
+                    </defs>
+                    {/* Линия нормы */}
+                    <line x1="0" y1={normY} x2={W} y2={normY} stroke="#dc2626" strokeWidth="1" strokeDasharray="6,4" opacity="0.5"/>
+                    <text x="4" y={normY - 3} fill="#dc2626" fontSize="8" opacity="0.7">норма 7°C</text>
+                    {/* Заливка */}
+                    <polygon
+                      points={[
+                        ...chartData.map((d, i) => `${toX(i)},${toY(d.temp)}`),
+                        `${toX(chartData.length - 1)},${GH}`, `${toX(0)},${GH}`,
+                      ].join(" ")}
+                      fill="url(#tgd2)"
+                    />
+                    {/* Линия */}
+                    <polyline
+                      points={chartData.map((d, i) => `${toX(i)},${toY(d.temp)}`).join(" ")}
+                      fill="none" stroke="#111111" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
+                    />
+                    {/* Точки */}
+                    {chartData.map((d, i) => (
+                      <circle key={i} cx={toX(i)} cy={toY(d.temp)} r="4"
+                        fill={d.temp >= 7.0 ? "#dc2626" : "white"}
+                        stroke={d.temp >= 7.0 ? "#dc2626" : "#111111"}
+                        strokeWidth="2"
+                      />
+                    ))}
+                  </svg>
+                );
+              })()}
+              <div className="flex justify-between mt-1">
+                {chartData.map((d) => (
+                  <span key={d.time} style={{ color: "#aaaaaa", fontSize: "9px" }}>{d.time}</span>
+                ))}
+              </div>
+            </div>
+
+            {/* CSV */}
+            <button
+              onClick={downloadTempCsv}
+              className="w-full py-2.5 rounded-lg font-bold text-sm"
+              style={{ background: "#f5f5f5", border: "1px solid #e0e0e0", color: "#555555", cursor: "pointer" }}
+            >
+              ↓ Скачать данные за рейс (CSV)
+            </button>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

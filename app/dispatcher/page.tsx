@@ -21,14 +21,77 @@ const tempHistory = [
   { time: "11:00", temp: 5.2 },
   { time: "12:00", temp: 5.7 },
   { time: "13:00", temp: 6.1 },
-  { time: "14:00", temp: 6.4 },
+  { time: "14:00", temp: 3.1 },
 ];
+
+// ─── Модалка (обёртка) ────────────────────────────────────────────────────────
+function Modal({ onClose, children }: { onClose: () => void; children: React.ReactNode }) {
+  useEffect(() => {
+    function handleKey(e: KeyboardEvent) { if (e.key === "Escape") onClose(); }
+    document.addEventListener("keydown", handleKey);
+    return () => document.removeEventListener("keydown", handleKey);
+  }, [onClose]);
+
+  return (
+    <div
+      onClick={onClose}
+      style={{
+        position: "fixed", inset: 0, zIndex: 1000,
+        background: "rgba(0,0,0,0.5)",
+        display: "flex", alignItems: "center", justifyContent: "center",
+        padding: "16px",
+      }}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          background: "#ffffff",
+          borderRadius: "12px",
+          boxShadow: "0 20px 60px rgba(0,0,0,0.25)",
+          width: "100%",
+          maxWidth: "520px",
+          maxHeight: "85vh",
+          overflow: "hidden",
+          display: "flex",
+          flexDirection: "column",
+        }}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function ModalHeader({ title, onClose }: { title: string; onClose: () => void }) {
+  return (
+    <div style={{
+      padding: "16px 20px",
+      borderBottom: "1px solid #e0e0e0",
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between",
+      flexShrink: 0,
+    }}>
+      <p style={{ fontWeight: 700, fontSize: "14px", color: "#111111", margin: 0 }}>{title}</p>
+      <button
+        onClick={onClose}
+        style={{ background: "none", border: "none", cursor: "pointer", color: "#999999", fontSize: "18px", lineHeight: 1, padding: "2px 6px" }}
+      >
+        ×
+      </button>
+    </div>
+  );
+}
 
 export default function DispatcherPage() {
   const [input, setInput] = useState("");
   const { messages, sendMessage, clearChat } = useChat();
-  const { state: sim } = useSimState();
+  const { state: sim, update, currentTime } = useSimState();
   const bottomRef = useRef<HTMLDivElement>(null);
+
+  const [sealModalOpen, setSealModalOpen] = useState(false);
+  const [tempModalOpen, setTempModalOpen] = useState(false);
+
   const chartData = [...tempHistory.slice(0, -1), { time: "14:00", temp: sim.temperatureNow }];
   const maxTemp = Math.max(...chartData.map((item) => item.temp));
   const H = 88;
@@ -42,30 +105,56 @@ export default function DispatcherPage() {
     setInput("");
   }
 
+  // Одобрить распломбировку
+  function handleApprove() {
+    const t = currentTime();
+    update({
+      unsealRequest: {
+        ...(sim.unsealRequest ?? { requestedAt: new Date().toISOString(), requestedBy: "driver" }),
+        status: "approved",
+      },
+      unsealApprovedAt: t,
+      seal1Broken: true,
+      seal1OpenedByDispatcher: true,
+      seal1BreakTime: t,
+      seal1BreakKm: 1084,
+    });
+    void fetch("/api/commands", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ command: "OPEN_SEAL" }),
+    });
+    void fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ from: "dispatcher", text: "✅ Диспетчер разрешил распломбировку" }),
+    });
+  }
+
+  // Отклонить распломбировку
+  function handleReject() {
+    update({
+      unsealRequest: {
+        ...(sim.unsealRequest ?? { requestedAt: new Date().toISOString(), requestedBy: "driver" }),
+        status: "rejected",
+      },
+    });
+    void fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ from: "dispatcher", text: "❌ Диспетчер отклонил запрос на распломбировку" }),
+    });
+  }
+
   function downloadReport() {
     const incidents: string[] = [];
-
-    if (sim.temperatureNow >= 7.0) {
-      incidents.push(`  Температура повышена: ${sim.temperatureNow.toFixed(1)}°C`);
-    }
-    if (sim.seal1Broken) {
-      incidents.push(`  Пломба #1 вскрыта: ${sim.seal1BreakTime} · км ${sim.seal1BreakKm}`);
-    }
-    if (sim.seal2Broken) {
-      incidents.push(`  Пломба #2 вскрыта: ${sim.seal2BreakTime} · км ${sim.seal2BreakKm}`);
-    }
-    if (sim.milkLeakDetected) {
-      incidents.push(`  Слив молока: осталось ${sim.milkVolume.toLocaleString("ru-RU")} л`);
-    }
-    if (sim.shockDetected) {
-      incidents.push(`  Удар: ${sim.shockG} g`);
-    }
-    if (sim.gpsLost) {
-      incidents.push("  Потеря GPS-сигнала");
-    }
-    if (sim.batteryLow) {
-      incidents.push(`  Низкий заряд батареи: ${sim.batteryLevel}%`);
-    }
+    if (sim.temperatureNow >= 7.0) incidents.push(`  Температура повышена: ${sim.temperatureNow.toFixed(1)}°C`);
+    if (sim.seal1Broken) incidents.push(`  Пломба #1 вскрыта: ${sim.seal1BreakTime} · км ${sim.seal1BreakKm}`);
+    if (sim.seal2Broken) incidents.push(`  Пломба #2 вскрыта: ${sim.seal2BreakTime} · км ${sim.seal2BreakKm}`);
+    if (sim.milkLeakDetected) incidents.push(`  Слив молока: осталось ${sim.milkVolume.toLocaleString("ru-RU")} л`);
+    if (sim.shockDetected) incidents.push(`  Удар: ${sim.shockG} g`);
+    if (sim.gpsLost) incidents.push("  Потеря GPS-сигнала");
+    if (sim.batteryLow) incidents.push(`  Низкий заряд батареи: ${sim.batteryLevel}%`);
 
     const lines = [
       "════════════════════════════",
@@ -81,7 +170,11 @@ export default function DispatcherPage() {
       "При сливе: —",
       "",
       "── ПЛОМБЫ ──",
-      sim.seal1Broken ? `  Люк #1: ВСКРЫТА (${sim.seal1BreakTime} · км ${sim.seal1BreakKm})` : "  Люк #1: ЦЕЛА (0x4A2F) с 08:00",
+      sim.seal1Broken
+        ? sim.seal1OpenedByDispatcher
+          ? `  Люк #1: ОТКРЫТА ДИСПЕТЧЕРОМ в ${sim.unsealApprovedAt} (км ${sim.seal1BreakKm})`
+          : `  Люк #1: ВСКРЫТА (${sim.seal1BreakTime} · км ${sim.seal1BreakKm})`
+        : "  Люк #1: ЦЕЛА (0x4A2F) с 08:00",
       sim.seal2Broken ? `  Люк #2: ВСКРЫТА (${sim.seal2BreakTime} · км ${sim.seal2BreakKm})` : "  Люк #2: ЦЕЛА (0x8B3C) с 08:00",
       "",
       "── ОХРАННЫЕ ДАТЧИКИ ──",
@@ -90,18 +183,41 @@ export default function DispatcherPage() {
       ...(incidents.length > 0 ? ["", "── ЗАФИКСИРОВАННЫЕ ИНЦИДЕНТЫ ──", ...incidents] : []),
       "",
       "── ПЕРЕПИСКА ──",
-      ...messages.map((message) => `  [${message.time}] ${message.from === "driver" ? "Водитель  " : "Диспетчер"}: ${message.text}`),
+      ...messages.map((m) => `  [${m.time}] ${m.from === "driver" ? "Водитель  " : "Диспетчер"}: ${m.text}`),
       "",
       "NeMilk v1.0.0 · BONUM",
     ];
     const blob = new Blob([lines.join("\n")], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "NeMilk_RT-2047.txt";
-    link.click();
+    const a = document.createElement("a");
+    a.href = url; a.download = "NeMilk_RT-2047.txt"; a.click();
     URL.revokeObjectURL(url);
   }
+
+  // CSV-экспорт температуры
+  function downloadTempCsv() {
+    const rows = ["Время,Температура °C,Статус", ...chartData.map((d) =>
+      `${d.time},${d.temp.toFixed(1)},${d.temp >= 7.0 ? "⚠ Выше нормы" : "Норма"}`
+    )];
+    const blob = new Blob([rows.join("\n")], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = "NeMilk_RT-2047_temp.csv"; a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  // Метка пломбы #1
+  function seal1Display(): { value: string; color: string; pulse: boolean } {
+    if (sim.seal1Broken && sim.seal1OpenedByDispatcher) {
+      return { value: `ОТКРЫТА ДИСПЕТЧЕРОМ в ${sim.unsealApprovedAt ?? "—"}`, color: "#16a34a", pulse: false };
+    }
+    if (sim.seal1Broken) {
+      return { value: "ВСКРЫТА", color: "#dc2626", pulse: true };
+    }
+    return { value: "Цела", color: "#111111", pulse: false };
+  }
+
+  const s1 = seal1Display();
 
   return (
     <div className="min-h-screen flex flex-col" style={{ background: "#f0f0f0" }}>
@@ -109,8 +225,6 @@ export default function DispatcherPage() {
       {/* ── HEADER ── */}
       <header style={{ background: "#111111" }}>
         <div className="px-4 sm:px-6 py-3 flex items-center justify-between max-w-7xl mx-auto">
-
-          {/* Left */}
           <div className="flex items-center gap-3">
             <Link href="/"><BonumLogo small /></Link>
             <div className="hidden sm:block w-px h-7" style={{ background: "rgba(255,255,255,0.15)" }} />
@@ -119,8 +233,6 @@ export default function DispatcherPage() {
               <p className="text-xs" style={{ color: "rgba(255,255,255,0.4)" }}>Диспетчер · Смена 2</p>
             </div>
           </div>
-
-          {/* Right */}
           <div className="flex items-center gap-2">
             <button onClick={downloadReport} className="hidden sm:flex items-center gap-2 px-3 py-2 rounded text-sm font-bold text-black" style={{ background: "#ffffff" }}>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
@@ -138,8 +250,6 @@ export default function DispatcherPage() {
             </Link>
           </div>
         </div>
-
-        {/* Route strip */}
         <div style={{ background: "#1c1c1c", borderTop: "1px solid rgba(255,255,255,0.06)" }}>
           <div className="px-4 sm:px-6 py-2 max-w-7xl mx-auto overflow-x-auto">
             <div className="flex gap-4 text-xs whitespace-nowrap" style={{ color: "rgba(255,255,255,0.45)" }}>
@@ -151,6 +261,31 @@ export default function DispatcherPage() {
           </div>
         </div>
       </header>
+
+      {/* ── БАННЕР ЗАПРОСА РАСПЛОМБИРОВКИ ── */}
+      {sim.unsealRequest?.status === "pending" && (
+        <div style={{ background: "#dc2626", padding: "12px 24px" }}>
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
+            <p className="text-sm font-bold text-white">🔓 Запрос на распломбировку от водителя</p>
+            <div className="flex gap-2">
+              <button
+                onClick={handleApprove}
+                className="px-4 py-1.5 rounded font-bold text-xs"
+                style={{ background: "#ffffff", color: "#dc2626" }}
+              >
+                ОДОБРИТЬ
+              </button>
+              <button
+                onClick={handleReject}
+                className="px-4 py-1.5 rounded font-bold text-xs"
+                style={{ background: "rgba(255,255,255,0.2)", color: "#ffffff", border: "1px solid rgba(255,255,255,0.4)" }}
+              >
+                ОТКЛОНИТЬ
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ── CONTENT ── */}
       <main className="flex-1 max-w-7xl mx-auto w-full px-3 sm:px-6 py-4 grid gap-3 sm:gap-4 grid-cols-1 md:grid-cols-2 xl:grid-cols-3 content-start">
@@ -205,7 +340,16 @@ export default function DispatcherPage() {
         <div className="card">
           <div className="flex items-center justify-between mb-3">
             <p className="font-bold text-sm" style={{ color: "#111111" }}>Состояние пломб</p>
-            <span className="badge-ok">Целы</span>
+            <div className="flex items-center gap-2">
+              <span className="badge-ok">Целы</span>
+              <button
+                onClick={() => setSealModalOpen(true)}
+                className="text-xs px-2 py-1 rounded font-medium"
+                style={{ background: "#f5f5f5", border: "1px solid #e0e0e0", color: "#777777", cursor: "pointer" }}
+              >
+                Подробнее →
+              </button>
+            </div>
           </div>
 
           {[
@@ -215,6 +359,7 @@ export default function DispatcherPage() {
               since: sim.seal1Broken ? sim.seal1BreakTime : "08:00",
               km: sim.seal1Broken ? sim.seal1BreakKm : 0,
               broken: sim.seal1Broken,
+              label: s1,
             },
             {
               id: 2,
@@ -222,6 +367,7 @@ export default function DispatcherPage() {
               since: sim.seal2Broken ? sim.seal2BreakTime : "08:00",
               km: sim.seal2Broken ? sim.seal2BreakKm : 0,
               broken: sim.seal2Broken,
+              label: { value: sim.seal2Broken ? "ВСКРЫТА" : "Цела", color: sim.seal2Broken ? "#dc2626" : "#111111", pulse: sim.seal2Broken },
             },
           ].map((seal) => (
             <div key={seal.id} className="rounded-xl p-3 sm:p-4 mb-3"
@@ -234,8 +380,13 @@ export default function DispatcherPage() {
                   <span className="font-semibold text-sm" style={{ color: "#111111" }}>Люк #{seal.id}</span>
                 </div>
                 <div className="flex items-center gap-1">
-                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#111111" strokeWidth="3"><polyline points="20 6 9 17 4 12"/></svg>
-                  <span className="text-xs font-bold" style={{ color: seal.broken ? "#dc2626" : "#111111" }}>{seal.broken ? "ВСКРЫТА" : "Цела"}</span>
+                  {!seal.broken && <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#111111" strokeWidth="3"><polyline points="20 6 9 17 4 12"/></svg>}
+                  <span
+                    className={`text-xs font-bold rounded ${seal.label.pulse ? "gentle-pulse" : ""}`}
+                    style={{ color: seal.label.color, padding: seal.label.pulse ? "2px 4px" : undefined }}
+                  >
+                    {seal.label.value}
+                  </span>
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-2 text-xs">
@@ -245,21 +396,21 @@ export default function DispatcherPage() {
                 </div>
                 <div>
                   <p style={{ color: "#999999" }}>{seal.broken ? "Вскрытие" : "Опломбировано"}</p>
-                  <p className="font-semibold mt-0.5" style={{ color: seal.broken ? "#dc2626" : "#111111" }}>{seal.since} · км {seal.km}</p>
+                  <p className="font-semibold mt-0.5" style={{ color: seal.broken ? seal.label.color : "#111111" }}>{seal.since} · км {seal.km}</p>
                 </div>
               </div>
             </div>
           ))}
 
-          {(sim.seal1Broken || sim.seal2Broken) && (
+          {(sim.seal1Broken && !sim.seal1OpenedByDispatcher) || sim.seal2Broken ? (
             <div className="rounded-lg px-3 py-2.5 mb-3 flex items-center gap-2" style={{ background: "#f5f5f5", border: "1px solid #e0e0e0" }}>
               <span className="text-xs font-medium" style={{ color: "#dc2626" }}>
-                {sim.seal1Broken && `Пломба #1: ${sim.seal1BreakTime} · км ${sim.seal1BreakKm}`}
-                {sim.seal1Broken && sim.seal2Broken && " · "}
+                {sim.seal1Broken && !sim.seal1OpenedByDispatcher && `Пломба #1: ${sim.seal1BreakTime} · км ${sim.seal1BreakKm}`}
+                {sim.seal1Broken && !sim.seal1OpenedByDispatcher && sim.seal2Broken && " · "}
                 {sim.seal2Broken && `Пломба #2: ${sim.seal2BreakTime} · км ${sim.seal2BreakKm}`}
               </span>
             </div>
-          )}
+          ) : null}
 
           <div className="rounded-lg px-3 py-2.5 flex items-center gap-2" style={{ background: "#111111" }}>
             <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="3"><polyline points="20 6 9 17 4 12"/></svg>
@@ -269,7 +420,16 @@ export default function DispatcherPage() {
 
         {/* Temperature */}
         <div className="card">
-          <p className="font-bold text-sm mb-3" style={{ color: "#111111" }}>Температура молока</p>
+          <div className="flex items-center justify-between mb-3">
+            <p className="font-bold text-sm" style={{ color: "#111111" }}>Температура молока</p>
+            <button
+              onClick={() => setTempModalOpen(true)}
+              className="text-xs px-2 py-1 rounded font-medium"
+              style={{ background: "#f5f5f5", border: "1px solid #e0e0e0", color: "#777777", cursor: "pointer" }}
+            >
+              Подробнее →
+            </button>
+          </div>
 
           <div className="grid grid-cols-3 gap-2 mb-3">
             {[
@@ -280,7 +440,12 @@ export default function DispatcherPage() {
               <div key={item.label} className="rounded-lg p-2 sm:p-3 text-center"
                 style={{ background: item.dark ? "#111111" : "#f5f5f5", border: "1px solid " + (item.dark ? "#111111" : "#e0e0e0") }}>
                 <p style={{ color: item.dark ? "rgba(255,255,255,0.5)" : "#999999", fontSize: "10px" }} className="mb-1 leading-tight">{item.label}</p>
-                <p className="font-black" style={{ fontSize: "clamp(14px,4vw,20px)", color: item.color }}>{item.value}</p>
+                <p
+                  className="font-black"
+                  style={{ fontSize: "clamp(14px,4vw,20px)", color: item.color, transition: "color 0.3s ease" }}
+                >
+                  {item.value}
+                </p>
               </div>
             ))}
           </div>
@@ -333,10 +498,10 @@ export default function DispatcherPage() {
               },
               {
                 label: "Пломба люк #1",
-                value: sim.seal1Broken ? "ВСКРЫТА" : "Цела",
+                value: s1.value,
                 note: sim.seal1Broken ? `вскрыта в ${sim.seal1BreakTime} · км ${sim.seal1BreakKm}` : "0x4A2F · км 0 · 08:00",
-                valueColor: sim.seal1Broken ? "#dc2626" : "#111111",
-                noteColor: sim.seal1Broken ? "#dc2626" : "#999999",
+                valueColor: s1.color,
+                noteColor: sim.seal1Broken && !sim.seal1OpenedByDispatcher ? "#dc2626" : "#999999",
               },
               {
                 label: "Пломба люк #2",
@@ -455,6 +620,131 @@ export default function DispatcherPage() {
           <span className="text-xs" style={{ color: "rgba(255,255,255,0.3)" }}>© 2026 BONUM</span>
         </div>
       </footer>
+
+      {/* ── МОДАЛКА C.1: журнал пломб ── */}
+      {sealModalOpen && (
+        <Modal onClose={() => setSealModalOpen(false)}>
+          <ModalHeader title="Журнал пломб · Рейс #RT-2047" onClose={() => setSealModalOpen(false)} />
+          <div style={{ padding: "16px 20px", overflowY: "auto" }}>
+            {[
+              { time: "08:00", text: "Пломба #1 установлена (код 0x4A2F)", color: "#111111" },
+              { time: "08:00", text: "Пломба #2 установлена (код 0x8B3C)", color: "#111111" },
+              ...(sim.seal1Broken && !sim.seal1OpenedByDispatcher ? [
+                { time: sim.seal1BreakTime ?? "—", text: `Пломба #1 ВСКРЫТА · км ${sim.seal1BreakKm}`, color: "#dc2626" },
+              ] : []),
+              ...(sim.seal1OpenedByDispatcher ? [
+                { time: sim.unsealApprovedAt ?? "—", text: "Диспетчер разрешил распломбировку люка #1", color: "#16a34a" },
+                { time: sim.seal1BreakTime ?? "—", text: `Пломба #1 снята диспетчером · км ${sim.seal1BreakKm}`, color: "#16a34a" },
+              ] : []),
+              ...(sim.seal2Broken ? [
+                { time: sim.seal2BreakTime ?? "—", text: `Пломба #2 ВСКРЫТА · км ${sim.seal2BreakKm}`, color: "#dc2626" },
+              ] : []),
+              ...(sim.unsealRequest !== null ? [
+                { time: "—", text: `Запрос распломбировки от водителя (${sim.unsealRequest.status})`, color: "#d97706" },
+              ] : []),
+            ].map((entry, i) => (
+              <div key={i} className="flex gap-3 mb-3">
+                <span className="text-xs font-mono shrink-0 mt-0.5" style={{ color: "#999999", minWidth: "40px" }}>{entry.time}</span>
+                <span className="text-sm" style={{ color: entry.color }}>{entry.text}</span>
+              </div>
+            ))}
+          </div>
+        </Modal>
+      )}
+
+      {/* ── МОДАЛКА C.2: журнал температуры ── */}
+      {tempModalOpen && (
+        <Modal onClose={() => setTempModalOpen(false)}>
+          <ModalHeader title="Журнал температуры · Рейс #RT-2047" onClose={() => setTempModalOpen(false)} />
+          <div style={{ padding: "16px 20px", overflowY: "auto" }}>
+            {(() => {
+              const temps = chartData.map((d) => d.temp);
+              const tMin = Math.min(...temps);
+              const tMax = Math.max(...temps);
+              const tAvg = temps.reduce((a, b) => a + b, 0) / temps.length;
+              const violations = chartData.filter((d) => d.temp >= 7.0);
+              return (
+                <div className="grid grid-cols-3 gap-2 mb-4">
+                  {[
+                    { label: "Минимум", value: `${tMin.toFixed(1)}°C`, color: "#111111" },
+                    { label: "Среднее", value: `${tAvg.toFixed(1)}°C`, color: "#111111" },
+                    { label: "Максимум", value: `${tMax.toFixed(1)}°C`, color: tMax >= 7.0 ? "#dc2626" : "#111111" },
+                  ].map((stat) => (
+                    <div key={stat.label} className="rounded-lg p-3 text-center" style={{ background: "#f5f5f5" }}>
+                      <p className="text-xs mb-1" style={{ color: "#999999", fontSize: "10px" }}>{stat.label}</p>
+                      <p className="font-black text-base" style={{ color: stat.color }}>{stat.value}</p>
+                    </div>
+                  ))}
+                  {violations.length > 0 && (
+                    <div className="col-span-3 rounded-lg px-3 py-2 flex items-center gap-2" style={{ background: "#fef2f2", border: "1px solid #fecaca" }}>
+                      <span className="text-xs" style={{ color: "#dc2626" }}>
+                        ⚠ Выход за норму: {violations.map((v) => `${v.time} → ${v.temp.toFixed(1)}°C`).join(", ")}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
+            <div className="rounded-lg p-3 mb-4" style={{ background: "#f5f5f5" }}>
+              <p className="text-xs font-bold mb-2" style={{ color: "#999999", letterSpacing: "1px", fontSize: "10px" }}>ДИНАМИКА ЗА РЕЙС</p>
+              {(() => {
+                const W = chartData.length * 60;
+                const GH = 120;
+                const normLine = 7.0;
+                const allT = [...chartData.map((d) => d.temp), normLine];
+                const yMax = Math.max(...allT) + 1;
+                const toX = (i: number) => i * 60 + 30;
+                const toY = (t: number) => GH - ((t / yMax) * (GH - 16) + 8);
+                const normY = toY(normLine);
+                return (
+                  <svg width="100%" height={GH} viewBox={`0 0 ${W} ${GH}`} preserveAspectRatio="none">
+                    <defs>
+                      <linearGradient id="tgdp2" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="#111111" stopOpacity="0.1"/>
+                        <stop offset="100%" stopColor="#111111" stopOpacity="0.01"/>
+                      </linearGradient>
+                    </defs>
+                    <line x1="0" y1={normY} x2={W} y2={normY} stroke="#dc2626" strokeWidth="1" strokeDasharray="6,4" opacity="0.5"/>
+                    <text x="4" y={normY - 3} fill="#dc2626" fontSize="8" opacity="0.7">норма 7°C</text>
+                    <polygon
+                      points={[
+                        ...chartData.map((d, i) => `${toX(i)},${toY(d.temp)}`),
+                        `${toX(chartData.length - 1)},${GH}`, `${toX(0)},${GH}`,
+                      ].join(" ")}
+                      fill="url(#tgdp2)"
+                    />
+                    <polyline
+                      points={chartData.map((d, i) => `${toX(i)},${toY(d.temp)}`).join(" ")}
+                      fill="none" stroke="#111111" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
+                    />
+                    {chartData.map((d, i) => (
+                      <circle key={i} cx={toX(i)} cy={toY(d.temp)} r="4"
+                        fill={d.temp >= 7.0 ? "#dc2626" : "white"}
+                        stroke={d.temp >= 7.0 ? "#dc2626" : "#111111"}
+                        strokeWidth="2"
+                      />
+                    ))}
+                  </svg>
+                );
+              })()}
+              <div className="flex justify-between mt-1">
+                {chartData.map((d) => (
+                  <span key={d.time} style={{ color: "#aaaaaa", fontSize: "9px" }}>{d.time}</span>
+                ))}
+              </div>
+            </div>
+
+            <button
+              onClick={downloadTempCsv}
+              className="w-full py-2.5 rounded-lg font-bold text-sm"
+              style={{ background: "#f5f5f5", border: "1px solid #e0e0e0", color: "#555555", cursor: "pointer" }}
+            >
+              ↓ Скачать данные за рейс (CSV)
+            </button>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

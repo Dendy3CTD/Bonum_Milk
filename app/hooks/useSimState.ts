@@ -1,48 +1,11 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { DEFAULT_STATE, type SimState } from "../lib/simState";
 
-export type { AlertLevel, SimState } from "../lib/simState";
+export type { AlertLevel, SimState, UnsealRequest, UnsealStatus } from "../lib/simState";
 
-const STORAGE_KEY = "nemilk_sim_state";
-
-function loadState(): SimState {
-  if (typeof window === "undefined") {
-    return DEFAULT_STATE;
-  }
-
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      return DEFAULT_STATE;
-    }
-
-    return { ...DEFAULT_STATE, ...JSON.parse(raw) };
-  } catch {
-    return DEFAULT_STATE;
-  }
-}
-
-function dispatchState(state: SimState): void {
-  if (typeof window === "undefined") {
-    return;
-  }
-
-  const newValue = JSON.stringify(state);
-  localStorage.setItem(STORAGE_KEY, newValue);
-  window.dispatchEvent(
-    new StorageEvent("storage", {
-      key: STORAGE_KEY,
-      newValue,
-      oldValue: null,
-      storageArea: localStorage,
-      url: window.location.href,
-    }),
-  );
-}
-
-async function syncStateToServer(state: SimState): Promise<void> {
+async function syncStateToServer(state: Partial<SimState>): Promise<void> {
   try {
     await fetch("/api/sim-state", {
       method: "POST",
@@ -60,48 +23,7 @@ function nowHHMM(): string {
 }
 
 export function useSimState() {
-  const [state, setState] = useState<SimState>(() => loadState());
-  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
-  const stopHeating = useCallback(() => {
-    if (timerRef.current) {
-      clearInterval(timerRef.current);
-      timerRef.current = null;
-    }
-  }, []);
-
-  // Запускаем локальный таймер нагрева только там, где включили режим.
-  const startHeating = useCallback(() => {
-    if (timerRef.current || typeof window === "undefined") {
-      return;
-    }
-
-    timerRef.current = setInterval(() => {
-      setState((prev) => {
-        if (!prev.temperatureRising) {
-          stopHeating();
-          return prev;
-        }
-
-        const temperatureNow = Math.min(+(prev.temperatureNow + 0.2).toFixed(1), 9.5);
-        let alertLevel = prev.alertLevel;
-        let alertMessage = prev.alertMessage;
-
-        if (temperatureNow >= 8.0) {
-          alertLevel = "alert";
-          alertMessage = `🌡 КРИТИЧЕСКАЯ ТЕМПЕРАТУРА: ${temperatureNow.toFixed(1)}°C`;
-        } else if (temperatureNow >= 7.0 && prev.alertLevel === "ok") {
-          alertLevel = "warn";
-          alertMessage = `⚠ Температура повышена: ${temperatureNow.toFixed(1)}°C`;
-        }
-
-        const next = { ...prev, temperatureNow, alertLevel, alertMessage };
-        dispatchState(next);
-        void syncStateToServer(next);
-        return next;
-      });
-    }, 800);
-  }, [stopHeating]);
+  const [state, setState] = useState<SimState>(DEFAULT_STATE);
 
   useEffect(() => {
     void (async () => {
@@ -113,7 +35,6 @@ export function useSimState() {
         const data = (await response.json()) as Partial<SimState>;
         const next: SimState = { ...DEFAULT_STATE, ...data };
         setState(next);
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
       } catch {
         // Ignore network bootstrap errors.
       }
@@ -124,74 +45,40 @@ export function useSimState() {
       try {
         const next: SimState = { ...DEFAULT_STATE, ...JSON.parse(event.data) };
         setState(next);
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-        if (!next.temperatureRising) {
-          stopHeating();
-        }
       } catch {
         // Ignore malformed updates from network.
       }
     };
 
-    function onStorage(event: StorageEvent) {
-      if (event.key !== STORAGE_KEY) {
-        return;
-      }
-
-      if (!event.newValue) {
-        setState(DEFAULT_STATE);
-        stopHeating();
-        return;
-      }
-
-      try {
-        const next: SimState = { ...DEFAULT_STATE, ...JSON.parse(event.newValue) };
-        setState(next);
-
-        if (!next.temperatureRising) {
-          stopHeating();
-        }
-      } catch {
-        setState(DEFAULT_STATE);
-        stopHeating();
-      }
-    }
-
-    window.addEventListener("storage", onStorage);
-
     return () => {
       eventSource.close();
-      window.removeEventListener("storage", onStorage);
-      stopHeating();
     };
-  }, [stopHeating]);
+  }, []);
 
   const update = useCallback(
     (patch: Partial<SimState>) => {
-      setState((prev) => {
-        const next = { ...prev, ...patch };
-        dispatchState(next);
-        void syncStateToServer(next);
-        return next;
-      });
+      setState((prev) => ({ ...prev, ...patch }));
+      void syncStateToServer(patch);
 
-      if (patch.temperatureRising === true) {
-        startHeating();
-      }
-
-      if (patch.temperatureRising === false) {
-        stopHeating();
+      // Авто-сброс запроса распломбировки через 5 сек после ответа диспетчера
+      if (
+        patch.unsealRequest?.status === "approved" ||
+        patch.unsealRequest?.status === "rejected"
+      ) {
+        setTimeout(() => {
+          const clear: Partial<SimState> = { unsealRequest: null };
+          setState((prev) => ({ ...prev, ...clear }));
+          void syncStateToServer(clear);
+        }, 5000);
       }
     },
-    [startHeating, stopHeating],
+    [],
   );
 
   const reset = useCallback(() => {
-    stopHeating();
     setState(DEFAULT_STATE);
-    dispatchState(DEFAULT_STATE);
     void syncStateToServer(DEFAULT_STATE);
-  }, [stopHeating]);
+  }, []);
 
   return {
     state,

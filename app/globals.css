@@ -57,6 +57,12 @@ body {
 }
 .pulse-slow { animation: pulse-slow 2s ease-in-out infinite; }
 
+@keyframes gentle-pulse {
+  0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(220, 38, 38, 0); }
+  50% { opacity: 0.82; box-shadow: 0 0 0 4px rgba(220, 38, 38, 0.12); }
+}
+.gentle-pulse { animation: gentle-pulse 2s ease-in-out infinite; }
+
 ::-webkit-scrollbar { width: 4px; }
 ::-webkit-scrollbar-track { background: #f5f5f5; }
 ::-webkit-scrollbar-thumb { background: #cccccc; border-radius: 2px; }
