@@ -30,3 +30,35 @@ npm run start     # запуск production сборки
 ```bash
 vercel --prod
 ```
+
+## Deploy на Vercel (с нуля)
+
+1. Push репозитория в GitHub
+2. Зайди на vercel.com → **New Project** → импортируй репо
+3. В разделе **Storage** → **Create** → **KV** (или Upstash Redis через Marketplace)
+4. Скопируй сгенерированные переменные окружения в **Project Settings → Environment Variables**
+5. Нажми **Deploy**
+6. (Опционально) Добавь кастомный домен в **Settings → Domains**
+
+> ⚠️ **Для production требуется Vercel KV или Upstash Redis вместо
+> in-memory singleton** — иначе состояние (sim-state, команды) сбрасывается
+> между холодными запусками serverless-функций. Это известное ограничение,
+> исправляется отдельной задачей (замена `simRealtimeStore` и `commandStore`
+> на KV-бэкенд).
+
+## API для железа (STM32)
+
+После деплоя Python-мост на Raspberry Pi может отправлять данные:
+
+```bash
+# Телеметрия от датчиков
+curl -X POST https://your-domain.vercel.app/api/sim-state \
+     -H "Content-Type: application/json" \
+     -d '{"patch":{"temperatureNow":7.5,"seal1Broken":true},"source":"stm32"}'
+
+# Проверка статуса подключения
+curl https://your-domain.vercel.app/api/health
+
+# Последняя команда для сервопривода (опрашивать каждые 500мс)
+curl https://your-domain.vercel.app/api/commands
+```
