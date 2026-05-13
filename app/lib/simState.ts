@@ -1,5 +1,13 @@
 export type AlertLevel = "ok" | "warn" | "alert";
 
+export type UnsealStatus = "pending" | "approved" | "rejected" | "completed";
+
+export interface UnsealRequest {
+  requestedAt: string;
+  requestedBy: "driver";
+  status: UnsealStatus;
+}
+
 export interface SimState {
   temperatureNow: number;
   temperatureRising: boolean;
@@ -18,10 +26,17 @@ export interface SimState {
   batteryLevel: number;
   alertLevel: AlertLevel;
   alertMessage: string;
+  // Распломбировка с двойным подтверждением (Блок B)
+  unsealRequest: UnsealRequest | null;
+  unsealApprovedAt: string | null;
+  seal1OpenedByDispatcher: boolean;
+  // Телеметрия от STM32 (Блок A)
+  lastStmUpdate: string | null;
+  stmOnline: boolean;
 }
 
 export const DEFAULT_STATE: SimState = {
-  temperatureNow: 6.4,
+  temperatureNow: 3.1,
   temperatureRising: false,
   seal1Broken: false,
   seal1BreakTime: null,
@@ -38,4 +53,9 @@ export const DEFAULT_STATE: SimState = {
   batteryLevel: 87,
   alertLevel: "ok",
   alertMessage: "",
+  unsealRequest: null,
+  unsealApprovedAt: null,
+  seal1OpenedByDispatcher: false,
+  lastStmUpdate: null,
+  stmOnline: false,
 };
