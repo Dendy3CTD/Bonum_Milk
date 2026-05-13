@@ -1,8 +1,8 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import { useSimState } from "../hooks/useSimState";
 
-// ─── Типы для кнопок ───────────────────────────────────────────────────────
 type BtnVariant = "red" | "orange" | "green" | "black";
 
 function SimBtn({
@@ -64,21 +64,76 @@ function SimGroup({ title, children }: { title: string; children: React.ReactNod
   );
 }
 
+// Отправить команду на серво (Блок E)
+async function sendCommand(command: "OPEN_SEAL" | "CLOSE_SEAL" | "PING"): Promise<void> {
+  try {
+    await fetch("/api/commands", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ command }),
+    });
+  } catch {
+    // Не критично — команда будет повторно запрошена Python-мостом
+  }
+}
+
 export default function SimPage() {
   const { state, update, reset, currentTime } = useSimState();
+  const [stmOnline, setStmOnline] = useState<boolean | null>(null);
 
-  // ─── Цвет и текст глобального статуса ──────────────────────────────────
+  // ── Бейдж STM32 (Блок F) ──────────────────────────────────────────────────
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    async function checkHealth() {
+      if (document.visibilityState !== "visible") return;
+      try {
+        const res = await fetch("/api/health", { cache: "no-store" });
+        if (res.ok) {
+          const data = (await res.json()) as { stm_online: boolean };
+          setStmOnline(data.stm_online);
+        }
+      } catch {
+        setStmOnline(false);
+      }
+      timer = setTimeout(checkHealth, 2000);
+    }
+
+    void checkHealth();
+
+    function onVisibility() {
+      if (document.visibilityState === "visible") {
+        void checkHealth();
+      } else if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    }
+
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      if (timer) clearTimeout(timer);
+    };
+  }, []);
+
   const statusColors = { ok: "#16a34a", warn: "#d97706", alert: "#dc2626" } as const;
   const statusLabels = { ok: "ОК — Норма", warn: "ВНИМАНИЕ", alert: "ТРЕВОГА" } as const;
 
-  // ─── Хелперы ──────────────────────────────────────────────────────────
   function breakSeal(n: 1 | 2) {
     const t = currentTime();
     if (n === 1) {
       update({ seal1Broken: true, seal1BreakTime: t, seal1BreakKm: 1084, alertLevel: "alert", alertMessage: `🚨 ВСКРЫТА ПЛОМБА #1 — люк #1 · ${t} · км 1084` });
+      void sendCommand("OPEN_SEAL");
     } else {
       update({ seal2Broken: true, seal2BreakTime: t, seal2BreakKm: 1084, alertLevel: "alert", alertMessage: `🚨 ВСКРЫТА ПЛОМБА #2 — люк #2 · ${t} · км 1084` });
+      void sendCommand("OPEN_SEAL");
     }
+  }
+
+  function handleReset() {
+    reset();
+    void sendCommand("CLOSE_SEAL");
   }
 
   return (
@@ -87,7 +142,24 @@ export default function SimPage() {
       {/* ── Шапка ─────────────────────────────────────────────────────── */}
       <div style={{ background: "#111111", borderBottom: "1px solid #222", padding: "16px 24px", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
         <div>
-          <p style={{ fontWeight: 900, fontSize: "20px", margin: 0 }}>🎬 Пульт режиссёра</p>
+          <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+            <p style={{ fontWeight: 900, fontSize: "20px", margin: 0 }}>🎬 Пульт режиссёра</p>
+            {/* ── Бейдж STM32 ── */}
+            {stmOnline !== null && (
+              <span style={{
+                fontSize: "11px",
+                fontWeight: 700,
+                padding: "3px 10px",
+                borderRadius: "100px",
+                background: stmOnline ? "rgba(22,163,74,0.15)" : "rgba(255,255,255,0.06)",
+                color: stmOnline ? "#4ade80" : "#555555",
+                border: `1px solid ${stmOnline ? "rgba(22,163,74,0.3)" : "#333"}`,
+                letterSpacing: "0.5px",
+              }}>
+                {stmOnline ? "● STM32 ONLINE" : "○ STM32 OFFLINE"}
+              </span>
+            )}
+          </div>
           <p style={{ color: "#555", fontSize: "12px", margin: "2px 0 0" }}>NeMilk · Внутренний пульт симуляции · /sim</p>
         </div>
         <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
@@ -112,7 +184,6 @@ export default function SimPage() {
           <span style={{ fontSize: "13px", opacity: 0.85 }}>alertLevel = &quot;{state.alertLevel}&quot;</span>
         </div>
 
-        {/* Баннер с alertMessage */}
         {state.alertMessage && (
           <div style={{
             background: "#1a1a1a",
@@ -128,7 +199,7 @@ export default function SimPage() {
           </div>
         )}
 
-        {/* ── Текущие значения (живая сводка) ─────────────────────────── */}
+        {/* ── Текущие значения ─────────────────────────────────────────── */}
         <div style={{
           display: "grid",
           gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))",
@@ -164,12 +235,10 @@ export default function SimPage() {
           gap: "16px",
         }}>
 
-          {/* Режим */}
           <SimGroup title="Режим">
-            <SimBtn label="▶ Запустить норму (сброс)" variant="green" onClick={reset} />
+            <SimBtn label="▶ Запустить норму (сброс)" variant="green" onClick={handleReset} />
           </SimGroup>
 
-          {/* Температура */}
           <SimGroup title={`Температура (сейчас: ${state.temperatureNow.toFixed(1)}°C)`}>
             <SimBtn
               label="🔥 Начать нагрев +0.2°C/сек"
@@ -185,7 +254,6 @@ export default function SimPage() {
             />
           </SimGroup>
 
-          {/* Пломбы */}
           <SimGroup title="Пломбы">
             <SimBtn
               label="🔓 Вскрыть пломбу #1"
@@ -201,7 +269,6 @@ export default function SimPage() {
             />
           </SimGroup>
 
-          {/* Молоко */}
           <SimGroup title={`Молоко (${state.milkVolume} л)`}>
             <SimBtn
               label="📉 Слив −500 л"
@@ -216,7 +283,6 @@ export default function SimPage() {
             />
           </SimGroup>
 
-          {/* Прочее */}
           <SimGroup title="Прочее">
             <SimBtn
               label="💥 Удар 4.7g"
@@ -238,7 +304,6 @@ export default function SimPage() {
             />
           </SimGroup>
 
-          {/* Комплексный сценарий */}
           <SimGroup title="Комплексный сценарий">
             <SimBtn
               label="🎬 Кража молока"
@@ -255,6 +320,7 @@ export default function SimPage() {
                   alertLevel:       "alert",
                   alertMessage:     `🚨 КРАЖА МОЛОКА: вскрыта пломба #1 (${t}, км 1084) · слив зафиксирован · осталось 4 200 л · t° = 7.8°C`,
                 });
+                void sendCommand("OPEN_SEAL");
               }}
             />
           </SimGroup>
@@ -266,8 +332,8 @@ export default function SimPage() {
           <p style={{ color: "#555", fontSize: "12px", margin: 0, lineHeight: 1.7 }}>
             <strong style={{ color: "#666" }}>Как использовать:</strong><br />
             1. Открой <code style={{ color: "#aaa" }}>/driver</code> и <code style={{ color: "#aaa" }}>/dispatcher</code> в отдельных вкладках.<br />
-            2. Нажми любую кнопку — обе вкладки обновятся мгновенно через localStorage events.<br />
-            3. «Норма (сброс)» возвращает всё в исходное состояние.<br />
+            2. Нажми любую кнопку - все открытые экраны обновятся через серверный realtime stream без перезагрузки.<br />
+            3. «Норма (сброс)» возвращает всё в исходное состояние и посылает CLOSE_SEAL на серво.<br />
             Страница <code style={{ color: "#aaa" }}>/sim</code> не связана с меню — доступна только по прямой ссылке.
           </p>
         </div>
