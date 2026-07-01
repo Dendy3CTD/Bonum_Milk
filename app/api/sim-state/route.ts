@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { simRealtimeStore } from "@/app/lib/simRealtimeStore";
+import { getRedis, redisGetSimState, redisSetSimState } from "@/app/lib/redis";
 import type { SimState } from "@/app/lib/simState";
+import { DEFAULT_STATE } from "@/app/lib/simState";
 
 export const runtime = "nodejs";
 
@@ -15,6 +17,11 @@ export async function OPTIONS() {
 }
 
 export async function GET() {
+  const redis = getRedis();
+  if (redis) {
+    const state = (await redisGetSimState()) ?? DEFAULT_STATE;
+    return NextResponse.json(state, { headers: CORS_HEADERS });
+  }
   return NextResponse.json(simRealtimeStore.getState(), { headers: CORS_HEADERS });
 }
 
@@ -22,7 +29,6 @@ export async function POST(request: Request) {
   try {
     const body = (await request.json()) as Record<string, unknown>;
 
-    // Определяем формат: новый {patch, source} или старый Partial<SimState>
     let patch: Partial<SimState>;
     let source = "sim";
 
@@ -33,7 +39,6 @@ export async function POST(request: Request) {
       patch = body as Partial<SimState>;
     }
 
-    // Автодополнение для stm32-источника
     if (source === "stm32") {
       const now = new Date();
       const hhmm = now.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
@@ -53,13 +58,16 @@ export async function POST(request: Request) {
         lastStmUpdate: now.toISOString(),
         stmOnline: true,
       };
-
-      const temp = typeof patch.temperatureNow === "number" ? patch.temperatureNow.toFixed(1) : "—";
-      const seal = patch.seal1Broken !== undefined ? String(patch.seal1Broken) : "—";
-      console.log(`[STM32] received: temp=${temp}, seal=${seal}`);
     }
 
-    simRealtimeStore.patchState(patch);
+    const redis = getRedis();
+    if (redis) {
+      const current = (await redisGetSimState()) ?? DEFAULT_STATE;
+      await redisSetSimState({ ...current, ...patch });
+    } else {
+      simRealtimeStore.patchState(patch);
+    }
+
     return NextResponse.json({ ok: true }, { headers: CORS_HEADERS });
   } catch {
     return NextResponse.json(

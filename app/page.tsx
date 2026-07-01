@@ -90,6 +90,13 @@ export default function HomePage() {
             >
               Диспетчер
             </Link>
+            <Link
+              href="/about"
+              className="w-full py-3 rounded-lg font-bold text-sm text-center transition-all duration-200"
+              style={{ background: "#f5f5f5", color: "#555555", border: "1px solid #e0e0e0" }}
+            >
+              О нас
+            </Link>
           </div>
         </div>
       </div>
